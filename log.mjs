@@ -20,7 +20,7 @@ let PASS = null;
 const env = () => PASS ? { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
   GIT_CONFIG_VALUE_0: 'AUTHORIZATION: basic ' + Buffer.from('x-access-token:' + PASS).toString('base64') } : process.env;
 const git = (...a) => execFileSync('git', a, { cwd: DIR, stdio: ['ignore', 'pipe', 'pipe'], env: env(), maxBuffer: 1 << 26 }).toString().trim();
-const loadPass = () => { try { PASS = open(fs.readFileSync(path.join(DIR, 'data', 't.bin'))).toString(); } catch { PASS = null; } };
+const loadPass = () => { try { PASS = openText(fs.readFileSync(path.join(DIR, 'data', 't.bin'))).toString(); } catch { PASS = null; } };
 
 // ---- locking (AES-256-GCM; file = iv + data + tag, the page opens it with WebCrypto)
 let KEY;
@@ -33,9 +33,12 @@ const open = buf => {
   d.setAuthTag(buf.subarray(-16));
   return Buffer.concat([d.update(buf.subarray(12, -16)), d.final()]);
 };
+// small locked files are kept as base64 text (GitHub's API garbles short binary files)
+const openText = b => open(b.every(c => c < 128) ? Buffer.from(b.toString(), 'base64') : b);
+const sealText = b => Buffer.from(seal(b).toString('base64'));
 const file = n => path.join(DIR, 'data', n + '.bin');
-const read = (n, empty) => fs.existsSync(file(n)) ? JSON.parse(open(fs.readFileSync(file(n)))) : empty;
-const write = (n, o) => fs.writeFileSync(file(n), seal(Buffer.from(JSON.stringify(o))));
+const read = (n, empty) => fs.existsSync(file(n)) ? JSON.parse(openText(fs.readFileSync(file(n)))) : empty;
+const write = (n, o) => fs.writeFileSync(file(n), sealText(Buffer.from(JSON.stringify(o))));
 const pending = new Map();                       // written only once we hold the lock
 const media = buf => { const id = randomBytes(9).toString('hex'); pending.set(id, seal(buf)); return id; };
 
@@ -193,7 +196,7 @@ const retire = (log, had) => {
 const notes = () => {
   try { git('fetch', '-q', '--depth', '1', 'origin', 'notes'); } catch { return []; }
   return [1, 2, 3].map(n => { try {
-    return JSON.parse(open(execFileSync('git', ['show', `FETCH_HEAD:n${n}.bin`], { cwd: DIR, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 })));
+    return JSON.parse(openText(execFileSync('git', ['show', `FETCH_HEAD:n${n}.bin`], { cwd: DIR, stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 26 })));
   } catch { return { notes: [], ticks: {} }; } });
 };
 const showNotes = title => {
@@ -263,10 +266,10 @@ if (cmd === 'now' || cmd === 'done') {
   for (let i = 0; ; i++) {
     const r = await fetch(url + '?ref=notes', { headers: h, cache: 'no-store' });
     if (!r.ok && r.status !== 404) die('GitHub said ' + r.status);
-    const j = r.ok ? await r.json() : null, mine = j ? JSON.parse(open(Buffer.from(j.content, 'base64'))) : { notes: [], ticks: {} };
+    const j = r.ok ? await r.json() : null, mine = j?.size ? JSON.parse(openText(Buffer.from(j.content, 'base64'))) : { notes: [], ticks: {} };
     mine.ticks[a[0]] = Date.now();
     const p = await fetch(url, { method: 'PUT', headers: h, body: JSON.stringify({ message: 'log', branch: 'notes', sha: j?.sha, author: w, committer: w,
-      content: seal(Buffer.from(JSON.stringify(mine))).toString('base64') }) });
+      content: sealText(Buffer.from(JSON.stringify(mine))).toString('base64') }) });
     if (p.ok) break;
     if (i > 3) die('GitHub said ' + p.status);
   }

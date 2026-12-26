@@ -11,9 +11,14 @@ const lock = async txt => {
   const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(txt)));
   const all = new Uint8Array(12 + c.length); all.set(iv); all.set(c, 12); return all;
 };
-const text = async buf => new TextDecoder().decode(await unlock(buf));
 const b64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
+// small locked files travel as base64 text: GitHub's API re-encodes short binary files it takes for foreign text
+const text = async buf => {
+  let u = new Uint8Array(buf);
+  if (u.every(c => c < 128)) u = unb64(new TextDecoder().decode(u));
+  return new TextDecoder().decode(await unlock(u.buffer));
+};
 const setKey = async code => {
   const [s, n] = code.trim().replace(/^.*#/, '').split('.');
   key = await crypto.subtle.importKey('raw', unb64(s.replace(/-/g, '+').replace(/_/g, '/')), 'AES-GCM', false, ['encrypt', 'decrypt']);
@@ -44,19 +49,20 @@ const getNotes = async n => {
   const r = await api(`contents/n${n}.bin?ref=notes`, RAW);
   if (r.status === 404) return NONE;
   if (!r.ok) throw Error('net');
-  return JSON.parse(await text(await r.arrayBuffer()));
+  const b = await r.arrayBuffer();
+  return b.byteLength ? JSON.parse(await text(b)) : NONE;
 };
 
 // ---- writing: each person only ever writes their own notes file
 const put = (path, branch, bytes, sha) => {
   const who = { name: 'log', email: 'log@example.invalid' };
-  return api(`contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: 'log', branch, sha, content: b64(bytes), author: who, committer: who }) });
+  return api(`contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: 'log', branch, sha, content: btoa(b64(bytes)), author: who, committer: who }) });
 };
 const saveNotes = async fn => {
   for (let i = 0; i < 5; i++) {
     const r = await api(`contents/n${me}.bin?ref=notes`);
     let mine = structuredClone(NONE), sha;
-    if (r.ok) { const j = await r.json(); sha = j.sha; mine = JSON.parse(await text(unb64(j.content).buffer)); }
+    if (r.ok) { const j = await r.json(); sha = j.sha; if (j.size) mine = JSON.parse(await text(unb64(j.content).buffer)); }
     else if (r.status !== 404) throw Error('net');
     fn(mine);
     mine.notes = mine.notes.slice(-400);
