@@ -35,11 +35,13 @@ h2 { font-size: 15px; font-weight: 500; color: var(--soft); margin-bottom: 14px;
 .shot video { opacity: 0; transition: opacity .3s } .shot video.on { opacity: 1 }
 .shot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff14; transition: box-shadow .15s }
 .card:hover .shot::after, .card:focus-visible .shot::after { box-shadow: inset 0 0 0 2px var(--c) }
+.blank { display: grid; place-items: center; color: var(--soft); font-size: 13px }
+.card:disabled { cursor: default } .card:disabled:hover .shot::after { box-shadow: inset 0 0 0 1px #ffffff14 }
 .name { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding-top: 9px; font-weight: 550 }
 .name time { flex: none; color: var(--soft); font-size: 14px; font-weight: 400 }
 
 .lead .name { font-size: clamp(19px, 1.45vw, 24px); font-weight: 620; letter-spacing: -.015em; padding-top: 12px }
-.more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-top: 18px; align-items: start }
+.more { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 14px; margin-top: 18px; align-items: start }
 .more .name { font-size: 14px; line-height: 1.25 } .more .shot { border-radius: 8px } .more time { display: none }
 .list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 16px; align-items: start }
 .list .name { font-size: 15px; line-height: 1.25 } .list .name time { font-size: 13px }

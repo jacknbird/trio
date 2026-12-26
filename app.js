@@ -71,7 +71,8 @@ const card = (x, who, auto) => {
   const c = el('button', 'card'), s = c.shot = el('span', 'shot'), n = el('span', 'name'), t = el('time', '', ago(x.at));
   c.item = x; c.auto = auto; c.img = el('img'); c.img.alt = '';
   t.dateTime = new Date(x.at).toISOString();
-  s.append(c.img); n.append(el('span', '', x.title), t); c.append(s, n);
+  s.append(x.poster ? c.img : el('span', 'blank', 'No picture yet')); n.append(el('span', '', x.title), t); c.append(s, n);
+  if (!x.poster) { c.disabled = true; return c; }
   c.onclick = () => watch(x, who);
   if (!auto) { c.onpointerenter = () => play(c); c.onpointerleave = () => { c.want = false; c.vid?.pause(); c.vid?.classList.remove('on'); }; }
   seen.observe(c);

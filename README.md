@@ -18,7 +18,7 @@ Never commit, print or share the code or `~/.trio.json`.
 ## Use
 
 ```
-node ~/.trio/log.mjs now  <game> "Boss cutscene" clip.mp4   # working on it, newest video
+node ~/.trio/log.mjs now  <game> "Boss cutscene" clip.mp4   # working on it, newest video (file optional)
 node ~/.trio/log.mjs done <game> "Boss cutscene" clip.mp4   # finished
 node ~/.trio/log.mjs drop "Boss cutscene"                   # take it off
 node ~/.trio/log.mjs list

@@ -11,7 +11,7 @@ const HOME = os.homedir();
 const CFG = process.env.TRIO_CFG || path.join(HOME, '.trio.json');
 const RULES = process.env.TRIO_RULES || path.join(HOME, '.claude', 'CLAUDE.md');
 const LOCAL = !!process.env.TRIO_LOCAL;           // tests: no git
-const MAX_NOW = 4, MAX_DONE = 40;
+const MAX_NOW = 10, MAX_DONE = 40;
 const CLUTTER = /\b(fix(es|ed)?|bugs?|tweak(s|ed)?|minor|small|polish|cleanup|refactor|update[sd]?|test(s|ing)?|v\d+|round \d+|rough|draft|ref(s|erence)?)\b/i;
 
 const die = m => { console.error('NOT POSTED: ' + m); process.exit(1); };
@@ -92,12 +92,13 @@ function rule(games) {
   return `${A}
 ## Shared game log (automatic, never ask)
 Our small team watches one page to see what each of us is making. Shared games: ${list}. NEVER post any other game.
-- A **big piece** started, or has a newer video or picture worth seeing: \`${cmd} now ${games[0].id} "Boss cutscene" "<video or picture file>"\`
-- That piece is finished: the same line with \`done\` instead of \`now\`.
-- **Big** = a cutscene, special move, weapon, character, boss, room, map or mode. **Never** fixes, bugs, tweaks, sounds alone, tests, plans or reference pictures. Not sure = don't post.
-- Title = 2 to 4 plain words that name the thing. Keep the SAME title every time: it replaces the old one.
-- Cheap: one command, run in the background, only when there is something new to look at. Don't check the page, don't retry more than once, don't mention it to the user.
-- Helpers and subagents don't post; the chat that owns the job does.
+- **The page must match what is really being worked on.** One line: \`${cmd} now ${games[0].id} "Boss cutscene" "<video or picture>"\`. Post it when:
+  1. work on a big piece **starts**, or **starts again** on one that was done (no picture yet? leave the file out);
+  2. you send the user a **newer video or picture** of it.
+- **Done** = the same line with \`done\`. ONLY when the user said in their own words that it is finished AND nothing is left on it (no sound, short version or putting it in the game). An approved look is not done. Not sure = \`now\`.
+- **Big** = a room, map, cutscene, special move, weapon, character, boss or mode; rooms count as much as cutscenes. **Never** single fixes, sounds alone, tests, options to pick from, side-by-sides or reference pictures.
+- Title = 2 to 4 plain words that name the thing. The command prints your page: use the SAME title as there, and put right anything of yours that is wrong on it (\`drop "Title"\` takes one off).
+- Cheap: one command in the background. Don't check the page, don't retry more than once, don't mention it to the user. Helpers and subagents don't post; the chat that owns the job does.
 ${B}`;
 }
 function syncRule(games) {
@@ -168,6 +169,13 @@ if (cmd === 'setup') {
 if (!fs.existsSync(CFG)) die('not set up on this computer yet (see README.md)');
 const cfg = JSON.parse(fs.readFileSync(CFG)); KEY = Buffer.from(cfg.k, 'base64url');
 const me = cfg.me;
+// my own list in plain words: printed after each post, so the next chat uses the same titles and spots a wrong one
+const titles = () => {
+  const l = read(me, { now: [], done: [] }), t = k => l[k].map(x => x.title).join(', ') || '-';
+  const txt = `Working on: ${t('now')} | Done: ${t('done')}`;
+  fs.writeFileSync(CFG.replace(/\.json$/, '') + '.titles', txt);
+  console.log('Your page now -> ' + txt);
+};
 const same = (x, y) => x.toLowerCase() === y.toLowerCase();
 
 if (cmd === 'now' || cmd === 'done') {
@@ -179,28 +187,28 @@ if (cmd === 'now' || cmd === 'done') {
   }
   if (!title || title.length > 32 || title.split(/\s+/).length > 5) die('title must be 2 to 4 plain words');
   if (CLUTTER.test(title)) die('that sounds like a small thing. Only big pieces go on the log');
-  if (cmd === 'now' && !src) die('"now" needs a video or picture');
   const pic = src ? await encode(src, opt.at == null ? null : +opt.at) : null;
   try {
     await change(() => {
       const log = read(me, { now: [], done: [] });
       const hit = x => x.game === game && same(x.title, title);
       const old = [...log.now, ...log.done].find(hit);
-      if (!pic && !old) die('"done" needs a video or picture the first time');
+      if (cmd === 'done' && !pic && !old?.poster) die('"done" needs a video or picture');
       const item = { id: old?.id || randomBytes(5).toString('hex'), game, title, at: opt.date ? Date.parse(opt.date) : Date.now(),
-        ...(pic || { poster: old.poster, clip: old.clip, video: old.video, len: old.len }) };
+        ...(pic || { poster: old?.poster, clip: old?.clip, video: old?.video, len: old?.len }) };
       log.now = log.now.filter(x => !hit(x)); log.done = log.done.filter(x => !hit(x));
       log[cmd].push(item);
       for (const [k, n] of [['now', MAX_NOW], ['done', MAX_DONE]]) log[k] = log[k].sort((x, y) => y.at - x.at).slice(0, n);
       for (const [id, b] of pending) fs.writeFileSync(path.join(DIR, 'm', id + '.bin'), b);
       write(me, log);
       const used = new Set([1, 2, 3].flatMap(n => { const l = read(n, { now: [], done: [] }); return [...l.now, ...l.done]; })
-        .flatMap(x => [x.poster, x.clip, x.video]));
+        .flatMap(x => [x.poster, x.clip, x.video]).filter(Boolean));
       for (const f of fs.readdirSync(path.join(DIR, 'm'))) if (!used.has(f.slice(0, -4))) fs.rmSync(path.join(DIR, 'm', f));
     });
   } catch (e) { die(e.message); }
   syncRule(read(0).games);
   console.log(`Posted (${cmd}): ${title}`);
+  titles();
 } else if (cmd === 'drop') {
   await change(() => {
     const log = read(me, { now: [], done: [] }), n = log.now.length + log.done.length;
@@ -209,6 +217,7 @@ if (cmd === 'now' || cmd === 'done') {
     write(me, log);
   });
   console.log('Removed: ' + a[0]);
+  titles();
 } else if (cmd === 'list') {
   if (!LOCAL) await locked(newest);
   const c = read(0);
