@@ -341,10 +341,18 @@ const enter = async code => {
   try {
     const s = await setKey(code);
     await load(true);
-    localStorage.trioKey = s; $('gate').hidden = true; $('app').hidden = false;
+    localStorage.trioKey = s; sessionStorage.removeItem('trioFresh'); $('gate').hidden = true; $('app').hidden = false;
   } catch (e) {
     if (e.message === 'net' || e instanceof TypeError) gate('No connection, try again');
-    else { localStorage.removeItem('trioKey'); gate('That code does not work'); }
+    else if (localStorage.trioKey && localStorage.trioKey === code.split('.')[0]) {
+      // a code that worked before is never thrown away: an old copy of this page cannot read newer data, so fetch the page again once
+      if (!sessionStorage.trioFresh) {
+        sessionStorage.trioFresh = 1;
+        await Promise.all(['./', 'app.js', 'style.css'].map(u => fetch(u, { cache: 'reload' }))).catch(() => {});
+        return location.reload();
+      }
+      sessionStorage.removeItem('trioFresh'); gate('It did not open. Try again in a minute');
+    } else gate('That code does not work');
   }
 };
 const fresh = () => { if (key && data && !document.hidden) load().catch(() => {}); };
