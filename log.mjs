@@ -1,0 +1,223 @@
+// The whole posting tool. One command = encode, lock, push. See README.md.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const HOME = os.homedir();
+const CFG = process.env.TRIO_CFG || path.join(HOME, '.trio.json');
+const RULES = process.env.TRIO_RULES || path.join(HOME, '.claude', 'CLAUDE.md');
+const LOCAL = !!process.env.TRIO_LOCAL;           // tests: no git
+const MAX_NOW = 4, MAX_DONE = 40;
+const CLUTTER = /\b(fix(es|ed)?|bugs?|tweak(s|ed)?|minor|small|polish|cleanup|refactor|update[sd]?|test(s|ing)?|v\d+|round \d+|rough|draft|ref(s|erence)?)\b/i;
+
+const die = m => { console.error('NOT POSTED: ' + m); process.exit(1); };
+const git = (...a) => execFileSync('git', a, { cwd: DIR, stdio: ['ignore', 'pipe', 'pipe'] }).toString().trim();
+
+// ---- locking (AES-256-GCM; file = iv + data + tag, the page opens it with WebCrypto)
+let KEY;
+const seal = buf => {
+  const iv = randomBytes(12), c = createCipheriv('aes-256-gcm', KEY, iv);
+  return Buffer.concat([iv, c.update(buf), c.final(), c.getAuthTag()]);
+};
+const open = buf => {
+  const d = createDecipheriv('aes-256-gcm', KEY, buf.subarray(0, 12));
+  d.setAuthTag(buf.subarray(-16));
+  return Buffer.concat([d.update(buf.subarray(12, -16)), d.final()]);
+};
+const file = n => path.join(DIR, 'data', n + '.bin');
+const read = (n, empty) => fs.existsSync(file(n)) ? JSON.parse(open(fs.readFileSync(file(n)))) : empty;
+const write = (n, o) => fs.writeFileSync(file(n), seal(Buffer.from(JSON.stringify(o))));
+const pending = new Map();                       // written only once we hold the lock
+const media = buf => { const id = randomBytes(9).toString('hex'); pending.set(id, seal(buf)); return id; };
+
+// ---- pictures and videos
+async function ffmpeg() {
+  if (process.env.TRIO_FFMPEG) return process.env.TRIO_FFMPEG;
+  try {
+    const p = (await import('ffmpeg-static')).default;
+    if (p && !fs.existsSync(p)) spawnSync(process.execPath, ['install.js'], { cwd: path.dirname(p) });
+    if (p && fs.existsSync(p)) return p;
+  } catch {}
+  if (spawnSync('ffmpeg', ['-version']).status === 0) return 'ffmpeg';
+  die(`video converter missing. Run: npm i --prefix "${DIR}"`);
+}
+async function encode(src, at) {
+  if (!fs.existsSync(src)) die('file not found: ' + src);
+  const ff = await ffmpeg(), tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'trio-'));
+  const t = n => path.join(tmp, n);
+  const run = (...a) => {
+    const r = spawnSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', ...a], { maxBuffer: 1 << 26 });
+    if (r.status) die('could not read that file: ' + String(r.stderr).slice(-300));
+  };
+  const fit = w => `scale='min(${w},iw)':-2:flags=lanczos`;
+  try {
+    if (/\.(png|jpe?g|webp|bmp)$/i.test(src)) {
+      run('-i', src, '-frames:v', '1', '-vf', fit(1600), '-q:v', '3', t('p.jpg'));
+      return { poster: media(fs.readFileSync(t('p.jpg'))) };
+    }
+    const info = String(spawnSync(ff, ['-hide_banner', '-i', src]).stderr);
+    const m = info.match(/Duration: (\d+):(\d+):([\d.]+)/);
+    const len = m ? +m[1] * 3600 + +m[2] * 60 + +m[3] : 0;
+    if (!len) die('that is not a video or a picture');
+    if (at == null) {                              // busiest of 7 frames = the best looking moment
+      let best = -1; at = 0;
+      for (let i = 1; i <= 7; i++) {
+        const s = len * i / 9;
+        run('-ss', s.toFixed(2), '-i', src, '-frames:v', '1', '-vf', 'scale=320:-2', '-q:v', '5', t('s.jpg'));
+        const z = fs.existsSync(t('s.jpg')) ? fs.statSync(t('s.jpg')).size : 0;
+        if (z > best) { best = z; at = s; }
+      }
+    }
+    at = Math.max(0, Math.min(at, len - 1));
+    const ss = at.toFixed(2);
+    run('-ss', ss, '-i', src, '-frames:v', '1', '-vf', fit(960), '-q:v', '4', t('p.jpg'));
+    run('-ss', ss, '-t', '6', '-i', src, '-an', '-vf', fit(720) + ',fps=30', '-c:v', 'libx264', '-preset', 'fast',
+      '-crf', '29', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', t('c.mp4'));
+    run('-i', src, '-t', '120', '-vf', fit(1280), '-c:v', 'libx264', '-preset', 'fast', '-crf', '25', '-maxrate', '2500k',
+      '-bufsize', '5000k', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-ac', '2', '-movflags', '+faststart', t('v.mp4'));
+    return { poster: media(fs.readFileSync(t('p.jpg'))), clip: media(fs.readFileSync(t('c.mp4'))),
+      video: media(fs.readFileSync(t('v.mp4'))), len: Math.round(len) };
+  } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// ---- the standing rule in this person's CLAUDE.md
+const A = '<!-- shared-game-log:start -->', B = '<!-- shared-game-log:end -->';
+function rule(games) {
+  const cmd = `node "${path.join(DIR, 'log.mjs').replaceAll('\\', '/')}"`;
+  const list = games.map(g => `${g.name} = \`${g.id}\``).join(', ');
+  return `${A}
+## Shared game log (automatic, never ask)
+Our small team watches one page to see what each of us is making. Shared games: ${list}. NEVER post any other game.
+- A **big piece** started, or has a newer video or picture worth seeing: \`${cmd} now ${games[0].id} "Boss cutscene" "<video or picture file>"\`
+- That piece is finished: the same line with \`done\` instead of \`now\`.
+- **Big** = a cutscene, special move, weapon, character, boss, room, map or mode. **Never** fixes, bugs, tweaks, sounds alone, tests, plans or reference pictures. Not sure = don't post.
+- Title = 2 to 4 plain words that name the thing. Keep the SAME title every time: it replaces the old one.
+- Cheap: one command, run in the background, only when there is something new to look at. Don't check the page, don't retry more than once, don't mention it to the user.
+- Helpers and subagents don't post; the chat that owns the job does.
+${B}`;
+}
+function syncRule(games) {
+  const old = fs.existsSync(RULES) ? fs.readFileSync(RULES, 'utf8') : '';
+  const i = old.indexOf(A), j = old.indexOf(B), txt = rule(games);
+  const next = i >= 0 && j > i ? old.slice(0, i) + txt + old.slice(j + B.length) : (old ? old.trimEnd() + '\n\n' : '') + txt + '\n';
+  if (next === old) return;
+  fs.mkdirSync(path.dirname(RULES), { recursive: true });
+  fs.writeFileSync(RULES, next);
+}
+
+// ---- safe posting: always start from the newest version, redo if someone else got in first
+const LOCK = path.join(DIR, '.git', 'trio.lock');
+let held = false;
+const letGo = () => { if (held) { held = false; fs.rmSync(LOCK, { force: true }); } };
+process.on('exit', letGo);
+async function locked(fn) {
+  if (LOCAL) return fn();
+  for (let i = 0; ; i++) {
+    try { fs.closeSync(fs.openSync(LOCK, 'wx')); held = true; break; } catch {
+      try { if (Date.now() - fs.statSync(LOCK).mtimeMs > 120e3) { fs.unlinkSync(LOCK); continue; } } catch {}
+      if (i > 180) die('another post is stuck, try later');
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+  try { return await fn(); } finally { letGo(); }
+}
+const newest = () => { if (!LOCAL) { git('fetch', '-q', '--depth', '1', 'origin', 'main'); git('reset', '-q', '--hard', 'origin/main'); } };
+async function change(fn) {
+  await locked(async () => {
+    for (let i = 0; ; i++) {
+      newest();
+      fn();
+      if (LOCAL) return;
+      git('add', '-A', 'data', 'm');
+      git('commit', '-q', '-m', 'log');
+      try { git('push', '-q', 'origin', 'HEAD:main'); return; } catch (e) {
+        if (i >= 3) { try { newest(); } catch {} throw new Error('could not send it: ' + String(e.stderr || e).slice(-300)); }
+      }
+    }
+  });
+}
+
+// ---- commands
+const argv = process.argv.slice(2), opt = {};
+for (let i = 0; i < argv.length; i++) if (argv[i].startsWith('--')) { opt[argv[i].slice(2)] = argv[i + 1]; argv.splice(i--, 2); }
+const [cmd, ...a] = argv;
+
+if (cmd === 'setup') {
+  const m = /^([\w-]{43})\.([1-3])$/.exec(a[0] || '');
+  if (!m) die('that code is not right, copy it again');
+  KEY = Buffer.from(m[1], 'base64url');
+  let c; try { c = read(0); } catch { die('that code does not open this log'); }
+  const me = +m[2];
+  fs.writeFileSync(CFG, JSON.stringify({ k: m[1], me }), { mode: 0o600 });
+  if (!LOCAL) {
+    git('config', 'user.name', 'log'); git('config', 'user.email', 'log@example.invalid');
+    try { git('push', '-q', '--dry-run', 'origin', 'HEAD:main'); } catch (e) {
+      die(`saved, but GitHub won't let this computer post yet. Accept the GitHub invite, then sign in (gh auth login, or the pop-up) and run this again.\n${String(e.stderr || e).slice(-300)}`);
+    }
+  }
+  syncRule(c.games);
+  await ffmpeg();
+  console.log(`Ready. You are ${c.people[me - 1]}. Rule added to ${RULES}`);
+  process.exit(0);
+}
+
+if (!fs.existsSync(CFG)) die('not set up on this computer yet (see README.md)');
+const cfg = JSON.parse(fs.readFileSync(CFG)); KEY = Buffer.from(cfg.k, 'base64url');
+const me = cfg.me;
+const same = (x, y) => x.toLowerCase() === y.toLowerCase();
+
+if (cmd === 'now' || cmd === 'done') {
+  const [game, title, src] = a;
+  const games = read(0).games;
+  if (!games.some(g => g.id === game)) {
+    if (!LOCAL) { try { await locked(newest); } catch {} }
+    if (!read(0).games.some(g => g.id === game)) die(`"${game}" is not a shared game. Shared: ${read(0).games.map(g => g.id).join(', ')}`);
+  }
+  if (!title || title.length > 32 || title.split(/\s+/).length > 5) die('title must be 2 to 4 plain words');
+  if (CLUTTER.test(title)) die('that sounds like a small thing. Only big pieces go on the log');
+  if (cmd === 'now' && !src) die('"now" needs a video or picture');
+  const pic = src ? await encode(src, opt.at == null ? null : +opt.at) : null;
+  try {
+    await change(() => {
+      const log = read(me, { now: [], done: [] });
+      const hit = x => x.game === game && same(x.title, title);
+      const old = [...log.now, ...log.done].find(hit);
+      if (!pic && !old) die('"done" needs a video or picture the first time');
+      const item = { id: old?.id || randomBytes(5).toString('hex'), game, title, at: opt.date ? Date.parse(opt.date) : Date.now(),
+        ...(pic || { poster: old.poster, clip: old.clip, video: old.video, len: old.len }) };
+      log.now = log.now.filter(x => !hit(x)); log.done = log.done.filter(x => !hit(x));
+      log[cmd].push(item);
+      for (const [k, n] of [['now', MAX_NOW], ['done', MAX_DONE]]) log[k] = log[k].sort((x, y) => y.at - x.at).slice(0, n);
+      for (const [id, b] of pending) fs.writeFileSync(path.join(DIR, 'm', id + '.bin'), b);
+      write(me, log);
+      const used = new Set([1, 2, 3].flatMap(n => { const l = read(n, { now: [], done: [] }); return [...l.now, ...l.done]; })
+        .flatMap(x => [x.poster, x.clip, x.video]));
+      for (const f of fs.readdirSync(path.join(DIR, 'm'))) if (!used.has(f.slice(0, -4))) fs.rmSync(path.join(DIR, 'm', f));
+    });
+  } catch (e) { die(e.message); }
+  syncRule(read(0).games);
+  console.log(`Posted (${cmd}): ${title}`);
+} else if (cmd === 'drop') {
+  await change(() => {
+    const log = read(me, { now: [], done: [] }), n = log.now.length + log.done.length;
+    for (const k of ['now', 'done']) log[k] = log[k].filter(x => !same(x.title, a[0] || ''));
+    if (log.now.length + log.done.length === n) die('nothing called that');
+    write(me, log);
+  });
+  console.log('Removed: ' + a[0]);
+} else if (cmd === 'list') {
+  if (!LOCAL) await locked(newest);
+  const c = read(0);
+  c.people.forEach((p, i) => { const l = read(i + 1, { now: [], done: [] });
+    console.log(`${p}\n  now:  ${l.now.map(x => x.title).join(', ') || '-'}\n  done: ${l.done.map(x => x.title).join(', ') || '-'}`); });
+} else if (cmd === 'game') {                       // game add <id> "<name>"  |  game remove <id>
+  const [act, id, name] = a;
+  if (!id || (act === 'add' && !name)) die('use: game add <short-id> "<Game name>"   or   game remove <short-id>');
+  await change(() => { const c = read(0); c.games = c.games.filter(g => g.id !== id); if (act === 'add') c.games.push({ id, name }); write(0, c); });
+  syncRule(read(0).games);
+  console.log('Shared games: ' + read(0).games.map(g => g.name).join(', '));
+} else die('use: now | done | drop | list | game | setup');
