@@ -1,47 +1,124 @@
 const $ = id => document.getElementById(id);
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
-const STORE = 'trio', SHOW = 6, EMPTY = { now: [], done: [] };
-let key, data, game, last = '', open = {};
+const STORE = 'trio', SHOW = 6, EMPTY = { now: [], done: [] }, NONE = { notes: [], ticks: {} };
+const API = (/^(localhost|127\.)/.test(location.hostname) ? '/api' : 'https://api.github.com') + '/repos/jacknbird/trio/';
+let key, data, game, last = '', open = {}, token = null, me = +localStorage.trioMe || 0;
 
 // ---- unlocking: the key comes in the link (after #), never leaves this device
 const unlock = async buf => crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, key, buf.slice(12));
+const lock = async txt => {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(txt)));
+  const all = new Uint8Array(12 + c.length); all.set(iv); all.set(c, 12); return all;
+};
+const text = async buf => new TextDecoder().decode(await unlock(buf));
+const b64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
+const unb64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
 const setKey = async code => {
-  const s = code.trim().replace(/^.*#/, '').replace(/\.[1-3]$/, '');
-  const raw = Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
-  key = await crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['decrypt']);
+  const [s, n] = code.trim().replace(/^.*#/, '').split('.');
+  key = await crypto.subtle.importKey('raw', unb64(s.replace(/-/g, '+').replace(/_/g, '/')), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  if (/^[1-3]$/.test(n)) { me = +n; localStorage.trioMe = n; }
   return s;
 };
-const get = async n => {
-  const r = await fetch(`data/${n}.bin?t=${Date.now()}`, { cache: 'no-store' });
+
+// ---- reading. With the notes pass we read straight from storage (instant); without it from the page (about a minute behind)
+const api = (path, o = {}) => fetch(API + path, { cache: 'no-store', ...o, headers: { Authorization: 'Bearer ' + token, ...o.headers } });
+const RAW = { headers: { Accept: 'application/vnd.github.raw+json' } };
+const site = async path => {
+  const r = await fetch(`${path}?t=${Date.now()}`, { cache: 'no-store' });
   if (r.status === 404) return null;
   if (!r.ok) throw Error('net');
-  const buf = await r.arrayBuffer();
-  return JSON.parse(new TextDecoder().decode(await unlock(buf)));
+  return r.arrayBuffer();
+};
+const get = async n => {
+  if (token) try {
+    const r = await api(`contents/data/${n}.bin?ref=main`, RAW);
+    if (r.status === 401) token = null;
+    if (r.ok) return JSON.parse(await text(await r.arrayBuffer()));
+  } catch {}
+  const b = await site(`data/${n}.bin`);
+  return b && JSON.parse(await text(b));
+};
+const getNotes = async n => {
+  if (!token) return NONE;
+  const r = await api(`contents/n${n}.bin?ref=notes`, RAW);
+  if (r.status === 404) return NONE;
+  if (!r.ok) throw Error('net');
+  return JSON.parse(await text(await r.arrayBuffer()));
 };
 
-// ---- pictures and videos: kept on this device once seen, so the page opens at once next time
-const urls = new Map();
+// ---- writing: each person only ever writes their own notes file
+const put = (path, branch, bytes, sha) => {
+  const who = { name: 'log', email: 'log@example.invalid' };
+  return api(`contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: 'log', branch, sha, content: b64(bytes), author: who, committer: who }) });
+};
+const saveNotes = async fn => {
+  for (let i = 0; i < 5; i++) {
+    const r = await api(`contents/n${me}.bin?ref=notes`);
+    let mine = structuredClone(NONE), sha;
+    if (r.ok) { const j = await r.json(); sha = j.sha; mine = JSON.parse(await text(unb64(j.content).buffer)); }
+    else if (r.status !== 404) throw Error('net');
+    fn(mine);
+    mine.notes = mine.notes.slice(-400);
+    const w = await put(`n${me}.bin`, 'notes', await lock(JSON.stringify(mine)), sha);
+    if (w.ok) { data.notes[me - 1] = mine; last = JSON.stringify(data); return; }
+    if (w.status !== 409 && w.status !== 422) throw Error('net');
+    await new Promise(s => setTimeout(s, 300 + 500 * i));
+  }
+  throw Error('net');
+};
+
+// ---- pictures and videos: kept on this device once seen, so they open at once next time
+const loads = new Map(), urls = new Map();
+const fetchBox = (id, tick) => {
+  let l = loads.get(id);
+  if (!l) {
+    l = { subs: new Set(), n: 0 };
+    loads.set(id, l);
+    l.p = (async () => {
+      const path = `m/${id}.bin`, box = window.caches && await caches.open(STORE).catch(() => null);
+      const hit = box && await box.match(path);
+      if (hit) return hit.arrayBuffer();
+      let net = await fetch(path).catch(() => null);
+      if (!net?.ok && token) net = await api(`contents/m/${id}.bin?ref=main`, RAW);   // just posted, page not rebuilt yet
+      if (!net?.ok) throw Error('net');
+      const total = +net.headers.get('content-length'), parts = [], rd = net.body.getReader();
+      for (let n = 0, s; !(s = await rd.read()).done;) { parts.push(s.value); n += s.value.length; if (total) { l.n = Math.min(1, n / total); l.subs.forEach(f => f(l.n)); } }
+      const blob = new Blob(parts);
+      if (total && !net.headers.get('content-encoding') && blob.size !== total) throw Error('net');
+      try { await box?.put(path, new Response(blob)); } catch {}
+      return blob.arrayBuffer();
+    })().finally(() => loads.delete(id));
+  }
+  if (tick) { l.subs.add(tick); tick(l.n); }
+  return l.p;
+};
 const blobUrl = (id, type, tick) => {
   if (!urls.has(id)) urls.set(id, (async () => {
-    const path = `m/${id}.bin`, box = window.caches && await caches.open(STORE);
-    let r = box && await box.match(path);
-    if (!r) {
-      const net = await fetch(path);
-      if (!net.ok) throw Error('net');
-      const total = +net.headers.get('content-length'), parts = [], rd = net.body.getReader();
-      for (let n = 0, s; !(s = await rd.read()).done;) { parts.push(s.value); n += s.value.length; if (total) tick?.(n / total); }
-      r = new Response(new Blob(parts));
-      try { await box?.put(path, r.clone()); } catch {}
+    let buf;
+    try { buf = await unlock(await fetchBox(id, tick)); } catch (e) {
+      if (window.caches) await (await caches.open(STORE)).delete(`m/${id}.bin`).catch(() => {});
+      await new Promise(r => setTimeout(r, 700));
+      buf = await unlock(await fetchBox(id, tick));
     }
-    return URL.createObjectURL(new Blob([await unlock(await r.arrayBuffer())], { type }));
+    return URL.createObjectURL(new Blob([buf], { type }));
   })().catch(e => { urls.delete(id); throw e; }));
+  else if (tick && loads.has(id)) fetchBox(id, tick);
   return urls.get(id);
 };
+const items = () => data.logs.flatMap(l => [...l.now, ...l.done]);
 const tidy = async () => {
   if (!window.caches) return;
-  const used = new Set(data.logs.flatMap(l => [...l.now, ...l.done]).flatMap(x => [x.poster, x.clip, x.video]).filter(Boolean));
+  const used = new Set(items().flatMap(x => [x.poster, x.clip, x.video]).filter(Boolean));
   const box = await caches.open(STORE);
   for (const q of await box.keys()) if (!used.has(q.url.match(/m\/(\w+)\.bin/)?.[1])) box.delete(q);
+};
+let warming = false;
+const warm = async () => {                        // on a computer: fetch the newest videos quietly, so a click plays at once
+  if (warming || navigator.connection?.saveData || !matchMedia('(hover:hover)').matches) return;
+  warming = true;
+  for (const x of data.logs.flatMap(l => l.now.slice(0, 6)).filter(x => x.video)) await fetchBox(x.video).catch(() => {});
+  warming = false;
 };
 
 // ---- drawing
@@ -50,10 +127,20 @@ const ago = t => {
   return m < 1 ? 'now' : m < 60 ? `${m | 0}m` : m < 1440 ? `${m / 60 | 0}h` : m < 10080 ? `${m / 1440 | 0}d`
     : new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 };
+const clock = s => `${s / 60 | 0}:${String(s % 60 | 0).padStart(2, '0')}`;
+const notesOn = id => data.notes.flatMap((n, i) => n.notes.filter(x => x.item === id).map(x => ({ ...x, by: i + 1 }))).sort((a, b) => a.at - b.at);
+const ticked = id => data.notes.some(n => n.ticks[id]);
+const read = JSON.parse(localStorage.trioRead || '{}');
+const badge = c => {
+  const all = notesOn(c.item.id).filter(n => !ticked(n.id));
+  c.count.hidden = !all.length; c.count.textContent = all.length;
+  c.count.classList.toggle('new', all.some(n => n.by !== me && n.at > (read[c.item.id] || 0)));
+  c.count.title = all.length === 1 ? '1 note' : `${all.length} notes`;
+};
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const seen = new IntersectionObserver(es => es.forEach(e => {
   const c = e.target;
-  if (e.isIntersecting && !c.loaded) { c.loaded = true; blobUrl(c.item.poster, 'image/jpeg').then(u => { c.img.src = u; }, () => { c.loaded = false; }); }
+  if (e.isIntersecting && !c.loaded && c.item.poster) { c.loaded = true; blobUrl(c.item.poster, 'image/jpeg').then(u => { c.img.src = u; }, () => { c.loaded = false; }); }
   if (c.auto) e.isIntersecting ? play(c) : c.vid?.pause();
 }), { rootMargin: '150px' });
 const play = async c => {
@@ -67,15 +154,14 @@ const play = async c => {
   }
   if (c.want) c.vid.play().catch(() => {});
 };
-const card = (x, who, auto) => {
+const card = (x, owner, auto) => {
   const c = el('button', 'card'), s = c.shot = el('span', 'shot'), n = el('span', 'name'), t = el('time', '', ago(x.at));
-  c.item = x; c.auto = auto; c.img = el('img'); c.img.alt = '';
+  c.item = x; c.auto = auto; c.img = el('img'); c.img.alt = ''; c.count = el('span', 'count');
   t.dateTime = new Date(x.at).toISOString();
-  s.append(x.poster ? c.img : el('span', 'blank', 'No picture yet')); n.append(el('span', '', x.title), t); c.append(s, n);
-  if (!x.poster) { c.disabled = true; return c; }
-  c.onclick = () => watch(x, who);
+  s.append(x.poster ? c.img : el('span', 'blank', 'No picture yet'), c.count); n.append(el('span', '', x.title), t); c.append(s, n);
+  c.onclick = () => watch(x, owner);
   if (!auto) { c.onpointerenter = () => play(c); c.onpointerleave = () => { c.want = false; c.vid?.pause(); c.vid?.classList.remove('on'); }; }
-  seen.observe(c);
+  badge(c); seen.observe(c);
   return c;
 };
 const draw = () => {
@@ -87,6 +173,7 @@ const draw = () => {
     const b = el('button', '', x.name); b.setAttribute('aria-pressed', x.id === game);
     b.onclick = () => { game = x.id; localStorage.trioGame = game; draw(); }; return b;
   }));
+  $('turnOn').hidden = !!token || me !== 1;
   const col = (i, ...kids) => {
     const c = el('div', 'col'), w = el('div', 'who'); c.dataset.p = i + 1;
     w.append(el('i'), data.people[i]); c.append(w, ...kids); return c;
@@ -95,57 +182,160 @@ const draw = () => {
   $('now').replaceChildren(...data.people.map((p, i) => {
     const [a, ...rest] = mine(i, 'now');
     if (!a) return col(i, el('div', 'lead none', 'Nothing right now'));
-    const lead = el('div', 'lead'); lead.append(card(a, p, true));
+    const lead = el('div', 'lead'); lead.append(card(a, i, true));
     if (!rest.length) return col(i, lead);
-    const more = el('div', 'more'); more.append(...rest.map(x => card(x, p)));
+    const more = el('div', 'more'); more.append(...rest.map(x => card(x, i)));
     return col(i, lead, more);
   }));
   $('done').replaceChildren(...data.people.map((p, i) => {
     const all = mine(i, 'done'), list = el('div', all.length ? 'list' : 'list none', all.length ? null : 'Nothing yet');
-    list.append(...all.slice(0, open[i] ? 99 : SHOW).map(x => card(x, p)));
+    list.append(...all.slice(0, open[i] ? 99 : SHOW).map(x => card(x, i)));
     if (all.length <= SHOW || open[i]) return col(i, list);
     const b = el('button', 'older', 'Show older'); b.onclick = () => { open[i] = true; draw(); };
     return col(i, list, b);
   }));
 };
+const badges = () => document.querySelectorAll('.card').forEach(badge);
 
-// ---- big player
-let turn = 0;
-const watch = async (x, who) => {
-  const me = ++turn, stage = $('stage'), img = el('img'), bar = el('div', 'load');
-  img.alt = x.title; $('pTitle').textContent = x.title; $('pWho').textContent = who;
-  stage.replaceChildren(img); $('player').showModal();
-  blobUrl(x.poster, 'image/jpeg').then(u => { img.src = u; }, () => {});
+// ---- big player: the short clip plays at once, the full video takes over when it is here
+let turn = 0, cur = null, stamp = null;
+const watch = async (x, owner) => {
+  const my = ++turn, stage = $('stage'), img = el('img'), pill = el('div', 'pill');
+  img.alt = x.title; $('pTitle').textContent = x.title; $('pWho').textContent = data.people[owner];
+  cur = { x, owner, video: null }; stamp = null;
+  stage.replaceChildren(x.poster ? img : el('span', 'blank', 'No picture yet'));
+  if (!$('player').open) $('player').showModal();
+  document.querySelectorAll('.card video').forEach(v => v.pause());
+  showNotes(true);
+  if (x.poster) blobUrl(x.poster, 'image/jpeg').then(u => { img.src = u; }, () => {});
   if (!x.video) return;
-  stage.append(bar);
+  pill.textContent = 'Loading'; stage.append(pill);
+  let full = false;
+  if (x.clip && !calm.matches) blobUrl(x.clip, 'video/mp4').then(u => {
+    if (my !== turn || full) return;
+    const v = el('video'); v.muted = v.loop = v.playsInline = true; v.src = u; img.after(v); v.play().catch(() => {});
+  }, () => {});
+  const failed = () => {
+    if (my !== turn) return;
+    const b = el('button', 'pill', "It didn't load. Try again"); b.onclick = async () => { b.textContent = 'Loading'; await load().catch(() => {}); watch(items().find(i => i.id === x.id) || x, owner); };
+    pill.replaceWith(b); urls.delete(x.video);
+  };
   try {
-    const u = await blobUrl(x.video, 'video/mp4', n => bar.style.setProperty('--n', `${n * 100 | 0}%`));
-    if (me !== turn) return;
-    const v = el('video'); v.controls = v.playsInline = true; v.src = u;
-    stage.replaceChildren(v); v.play().catch(() => {});
-  } catch { if (me === turn) $('pWho').textContent = 'Could not load it, try again'; bar.remove(); }
+    const u = await blobUrl(x.video, 'video/mp4', n => { pill.textContent = `Loading ${n * 100 | 0}%`; });
+    if (my !== turn) return;
+    const v = el('video'); v.controls = v.playsInline = true; v.preload = 'auto';
+    v.onerror = failed;
+    v.onloadeddata = () => {
+      if (my !== turn) return;
+      full = true; cur.video = v; stage.replaceChildren(v);
+      const go = () => v.play().catch(() => {
+        v.muted = true; v.play().catch(() => {});
+        const b = el('button', 'pill', 'Tap for sound'); b.onclick = () => { v.muted = false; v.play().catch(() => {}); b.remove(); }; stage.append(b);
+      });
+      go();
+      if (x.silent) { const s = el('div', 'pill', 'No sound in this one'); stage.append(s); setTimeout(() => s.remove(), 3500); }
+    };
+    v.ontimeupdate = () => $('notes').querySelectorAll('li[data-t]').forEach(l => l.classList.toggle('here', Math.abs(v.currentTime - l.dataset.t - 1) < 1.6));
+    v.src = u; v.load();
+  } catch { failed(); }
 };
 $('close').onclick = () => $('player').close();
 $('player').onclick = e => { if (e.target === $('player')) $('player').close(); };
-$('player').onclose = () => { turn++; $('stage').replaceChildren(); };
+$('player').onclose = () => {
+  turn++; cur = null; $('stage').replaceChildren(); $('say').value = '';
+  badges(); document.querySelectorAll('.lead .card').forEach(play);
+};
+
+// ---- notes
+const showNotes = down => {
+  if (!cur) return;
+  const { x, owner } = cur, all = notesOn(x.id), list = $('notes');
+  $('noteForm').hidden = !token || !me; $('ask').hidden = !token || !!me; $('askRow').childNodes.forEach((b, i) => { b.textContent = data.people[i]; }); $('off').hidden = !!token;
+  $('off').textContent = me === 1 ? 'Notes are not switched on yet. Close this and press "Turn on notes" at the top.' : 'Notes are not switched on yet.';
+  list.replaceChildren(...all.map(n => {
+    const l = el('li'), top = el('div', 'top'), who = el('b', '', data.people[n.by - 1]), done = ticked(n.id);
+    l.dataset.p = n.by; l.classList.toggle('ticked', done);
+    top.append(who);
+    if (n.t != null && n.v === x.video) {
+      l.dataset.t = n.t;
+      const b = el('button', 'at', clock(n.t)); b.title = 'Go to this moment';
+      b.onclick = () => { if (cur?.video) { cur.video.currentTime = n.t; cur.video.pause(); } };
+      top.append(b);
+    } else if (n.t != null) top.append(el('span', 'older-v', 'older video'));
+    top.append(el('time', '', ago(n.at)));
+    l.append(top, el('p', '', n.text));
+    const acts = el('div', 'acts');
+    const act = (label, fn) => { const b = el('button', '', label); b.onclick = () => change(fn, b); acts.append(b); };
+    if (owner + 1 === me && !done) act('Done', m => { m.ticks[n.id] = Date.now(); });
+    if (owner + 1 === me && data.notes[me - 1].ticks[n.id]) act('Not done', m => { delete m.ticks[n.id]; });
+    if (n.by === me) act('Delete', m => { m.notes = m.notes.filter(y => y.id !== n.id); });
+    if (acts.childElementCount) l.append(acts);
+    return l;
+  }));
+  $('noNotes').hidden = !!all.length || !token;
+  if (down) list.scrollTop = 1e6;
+  read[x.id] = Date.now(); localStorage.trioRead = JSON.stringify(read);
+};
+const change = async (fn, btn) => {
+  $('noteMsg').textContent = ''; if (btn) btn.disabled = true;
+  try { await saveNotes(fn); showNotes(); badges(); return true; }
+  catch { $('noteMsg').textContent = 'That did not save. Try again'; if (btn) btn.disabled = false; }
+};
+const setStamp = t => { stamp = t; $('stamp').hidden = t == null; if (t != null) $('stamp').textContent = `at ${clock(t)}  ×`; };
+$('say').onfocus = () => { if (cur?.video && !$('say').value) { cur.video.pause(); setStamp(Math.floor(cur.video.currentTime * 10) / 10); } };
+$('stamp').onclick = () => { setStamp(null); $('say').focus(); };
+$('say').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('noteForm').requestSubmit(); } };
+$('noteForm').onsubmit = async e => {
+  e.preventDefault();
+  const t = $('say').value.trim(), x = cur?.x;
+  if (!t || !x) return;
+  const n = { id: [...crypto.getRandomValues(new Uint8Array(5))].map(b => b.toString(16).padStart(2, '0')).join(''), item: x.id, text: t.slice(0, 1000), at: Date.now() };
+  if (stamp != null) { n.t = stamp; n.v = x.video; }
+  $('send').disabled = true;
+  if (await change(m => { m.notes = m.notes.filter(y => y.id !== n.id); m.notes.push(n); })) { $('say').value = ''; setStamp(null); $('say').blur(); showNotes(true); }
+  $('send').disabled = false;
+};
+
+// ---- switching notes on (only the first person sees this)
+$('turnOn').onclick = () => $('setup').showModal();
+$('setupClose').onclick = () => $('setup').close();
+$('setupForm').onsubmit = async e => {
+  e.preventDefault();
+  const t = $('pass').value.trim(), say = m => { $('setupMsg').textContent = m; };
+  if (!/^github_pat_\w{30,}$/.test(t)) return say('That is not the right kind. It starts with github_pat_');
+  say('Checking'); token = t;
+  try {
+    const old = await api('contents/data/t.bin?ref=main'), sha = old.ok ? (await old.json()).sha : undefined;
+    const w = await put('data/t.bin', 'main', await lock(t), sha);
+    if (!w.ok) throw Error(w.status === 401 ? 'GitHub does not know that one. Copy it again' : 'It is not allowed to write here. Pick only trio, and Contents: Read and write');
+    $('pass').value = ''; say(''); $('setup').close(); await load(true);
+  } catch (x) { token = null; say(x.message === 'Failed to fetch' ? 'No connection, try again' : x.message); }
+};
 
 // ---- keeping it fresh
-const load = async () => {
+const load = async force => {
+  if (!token) { const b = await site('data/t.bin').catch(() => null); if (b) token = await text(b); }
   const c = await get(0);
   if (!c) throw Error('net');
-  const logs = await Promise.all(c.people.map((_, i) => get(i + 1).then(l => l || EMPTY)));
-  data = { ...c, logs };
-  const s = JSON.stringify(data);
-  if (s !== last) { last = s; draw(); tidy(); }
-  else document.querySelectorAll('.card').forEach(k => { k.querySelector('time').textContent = ago(k.item.at); });
+  const n = c.people.map((_, i) => i + 1);
+  const [logs, notes] = await Promise.all([Promise.all(n.map(i => get(i).then(l => l || EMPTY))),
+    Promise.all(n.map(i => getNotes(i).catch(() => data?.notes[i - 1] || NONE)))]);
+  data = { ...c, logs, notes };
+  const s = JSON.stringify(data) + !!token;
+  if (s !== last || force) {
+    last = s;
+    if (cur) { badges(); if (!$('say').value) showNotes(); redraw = true; } else draw();
+    tidy(); warm();
+  } else document.querySelectorAll('.card').forEach(k => { k.querySelector('time').textContent = ago(k.item.at); });
 };
+let redraw = false;
+$('player').addEventListener('close', () => { if (redraw) { redraw = false; draw(); } });
 const gate = msg => { $('app').hidden = true; $('gate').hidden = false; $('gateMsg').textContent = msg || ''; };
 const enter = async code => {
   try {
     const s = await setKey(code);
-    await load();
+    await load(true);
     localStorage.trioKey = s; $('gate').hidden = true; $('app').hidden = false;
-    return true;
   } catch (e) {
     if (e.message === 'net' || e instanceof TypeError) gate('No connection, try again');
     else { localStorage.removeItem('trioKey'); gate('That code does not work'); }
@@ -153,8 +343,9 @@ const enter = async code => {
 };
 const fresh = () => { if (key && data && !document.hidden) load().catch(() => {}); };
 $('gate').onsubmit = e => { e.preventDefault(); enter($('code').value); };
-setInterval(fresh, 60000);
+setInterval(fresh, 45000);
 document.addEventListener('visibilitychange', fresh);
+$('ask').onclick = e => { const n = +e.target.dataset.n; if (n) { me = n; localStorage.trioMe = n; draw(); showNotes(true); } };
 const start = () => {
   game = localStorage.trioGame;
   const code = location.hash.slice(1) || localStorage.trioKey;

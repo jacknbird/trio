@@ -36,7 +36,6 @@ h2 { font-size: 15px; font-weight: 500; color: var(--soft); margin-bottom: 14px;
 .shot::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px #ffffff14; transition: box-shadow .15s }
 .card:hover .shot::after, .card:focus-visible .shot::after { box-shadow: inset 0 0 0 2px var(--c) }
 .blank { display: grid; place-items: center; color: var(--soft); font-size: 13px }
-.card:disabled { cursor: default } .card:disabled:hover .shot::after { box-shadow: inset 0 0 0 1px #ffffff14 }
 .name { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding-top: 9px; font-weight: 550 }
 .name time { flex: none; color: var(--soft); font-size: 14px; font-weight: 400 }
 
@@ -57,15 +56,50 @@ h2 { font-size: 15px; font-weight: 500; color: var(--soft); margin-bottom: 14px;
 #gate button { background: var(--text); color: var(--bg); font-weight: 600; cursor: pointer }
 #gateMsg { color: #ff8f8f; font-size: 15px; min-height: 1.4em }
 
-dialog { margin: auto; padding: 0; border: 0; background: none; color: inherit; width: min(94vw, calc((100dvh - 110px) * 16 / 9)); max-width: none; max-height: none }
-dialog::backdrop { background: #08090aeb }
-#stage { position: relative; aspect-ratio: 16/9; background: #000; border-radius: var(--r); overflow: hidden }
-#stage > * { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
-#stage .load { inset: auto 0 0; height: 4px; background: linear-gradient(var(--text), var(--text)) 0 / var(--n, 0%) no-repeat, #ffffff2e }
-.bar { display: flex; align-items: baseline; gap: 12px; padding-top: 14px; font-size: 18px }
-.bar span { color: var(--soft); font-size: 15px }
-.bar button { margin-left: auto; background: var(--tile); border: 0; border-radius: 8px; padding: 10px 18px; font-size: 15px; cursor: pointer }
+.count { inset: 8px 8px auto auto !important; width: auto !important; height: auto !important; min-width: 26px; padding: 3px 8px; border-radius: 99px 99px 4px 99px; background: #101113d9; font-size: 13px; font-weight: 600; text-align: center; z-index: 1 }
+.count.new { background: var(--text); color: var(--bg) }
+.solid { display: inline-block; background: var(--text); color: var(--bg); border: 0; border-radius: 8px; padding: 10px 16px; font-size: 15px; font-weight: 600; text-decoration: none; cursor: pointer }
+.solid:disabled { opacity: .5 }
+.soft { color: var(--soft); font-size: 15px }
 
+dialog { margin: auto; padding: 0; border: 0; background: none; color: inherit; max-width: none; max-height: none }
+dialog::backdrop { background: #08090aeb }
+#player[open] { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; width: min(96vw, calc((100dvh - 110px) * 16 / 9 + 364px)) }
+#stage { position: relative; aspect-ratio: 16/9; background: #000; border-radius: var(--r); overflow: hidden }
+#stage > :not(.pill) { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain }
+.pill { position: absolute; left: 50%; top: 16px; translate: -50%; background: #101113e6; border: 0; border-radius: 99px; padding: 9px 16px; font-size: 15px; font-weight: 550; font-variant-numeric: tabular-nums; white-space: nowrap }
+button.pill { background: var(--text); color: var(--bg); cursor: pointer }
+.bar { display: flex; align-items: baseline; gap: 12px; padding-top: 14px; font-size: 20px }
+.bar b { font-weight: 620 } .bar span { color: var(--soft); font-size: 15px }
+
+aside { position: relative; min-height: 0; display: flex; flex-direction: column; gap: 14px; background: var(--tile); border-radius: var(--r); padding: 16px; contain: size; container-type: size }
+@supports not (contain: size) { aside { max-height: 80dvh } }
+.asideTop { display: flex; justify-content: space-between; align-items: center }
+h3 { font-size: 18px; font-weight: 620; letter-spacing: -.01em }
+#close, #setupClose, #askRow button { background: var(--line); border: 0; border-radius: 8px; padding: 8px 14px; font-size: 14px; cursor: pointer }
+#askRow { display: flex; gap: 8px; margin-top: 10px }
+#notes { list-style: none; padding: 0; margin: 0; overflow-y: auto; display: grid; gap: 16px; align-content: start; flex: 0 1 auto }
+#notes li { --c: var(--p1); border-left: 3px solid var(--c); padding-left: 12px; transition: opacity .2s }
+#notes li[data-p="2"] { --c: var(--p2) } #notes li[data-p="3"] { --c: var(--p3) }
+#notes li.here p { color: var(--c) }
+#notes li.ticked p { text-decoration: line-through } #notes li.ticked { opacity: .5 }
+#notes .top { display: flex; align-items: center; gap: 8px; font-size: 14px } #notes b { font-weight: 600 }
+#notes time { margin-left: auto; color: var(--soft); font-size: 13px }
+#notes .at, #stamp { background: var(--line); border: 0; border-radius: 6px; padding: 3px 8px; font-size: 13px; font-variant-numeric: tabular-nums; cursor: pointer; white-space: pre }
+.older-v { color: var(--soft); font-size: 13px }
+#notes p { font-size: 15px; line-height: 1.4; margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere }
+.acts { display: flex; gap: 14px; margin-top: 4px } .acts button { background: none; border: 0; padding: 4px 0; color: var(--soft); font-size: 13px; cursor: pointer } .acts button:hover { color: var(--text) }
+#noteForm { margin-top: auto; display: grid; gap: 8px; justify-items: start }
+textarea, #setup input { width: 100%; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; font: inherit; font-size: 16px; color: inherit; resize: none; field-sizing: content; max-height: 160px }
+#send { justify-self: stretch }
+#noteMsg, #setupMsg { color: #ff8f8f; font-size: 14px } #noteMsg:empty, #setupMsg:empty { display: none }
+#setup[open] { display: grid; gap: 16px; justify-items: start; width: min(440px, 92vw); background: var(--tile); border-radius: var(--r); padding: 24px }
+#setup ol { display: grid; gap: 16px; padding-left: 22px; line-height: 1.5; width: 100% } #setupForm { display: flex; gap: 8px }
+
+@media (max-width: 1000px) {
+  #player[open] { grid-template-columns: 1fr; gap: 14px; width: min(94vw, 760px); max-height: 100dvh; overflow-y: auto; padding: 14px 0 }
+  aside { contain: none; container-type: normal } #notes { max-height: none }
+}
 @media (min-width: 761px) { #done .who { display: none } }
 @media (max-width: 1100px) { .list { grid-template-columns: 1fr } }
 @media (max-width: 760px) {

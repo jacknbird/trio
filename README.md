@@ -4,7 +4,7 @@ A small private page. Everything in `data/` and `m/` is locked (AES-256); withou
 
 ## Set up a computer (for Claude to do)
 
-Needs Git and Node 18+. The person has to be a collaborator on this repo and signed in to GitHub.
+Needs Git and Node 18+. No GitHub account needed.
 
 ```
 git clone --depth 1 https://github.com/jacknbird/trio.git ~/.trio
@@ -21,6 +21,8 @@ Never commit, print or share the code or `~/.trio.json`.
 node ~/.trio/log.mjs now  <game> "Boss cutscene" clip.mp4   # working on it, newest video (file optional)
 node ~/.trio/log.mjs done <game> "Boss cutscene" clip.mp4   # finished
 node ~/.trio/log.mjs drop "Boss cutscene"                   # take it off
+node ~/.trio/log.mjs notes ["Boss cutscene"]                 # open notes from the others on my things
+node ~/.trio/log.mjs tick <note id>                         # dealt with
 node ~/.trio/log.mjs list
 node ~/.trio/log.mjs game add <short-id> "Game name"        # share another game
 ```
