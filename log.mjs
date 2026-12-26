@@ -210,6 +210,8 @@ const showNotes = title => {
 const same = (x, y) => x.toLowerCase() === y.toLowerCase();
 
 if (cmd === 'now' || cmd === 'done') {
+  // tells the chat's own reminder that this one is dealt with
+  fs.rmSync(path.join(HOME, '.trio.pending', (process.env.CLAUDE_CODE_SESSION_ID || '-').replace(/[^\w-]/g, '')), { force: true });
   const [game, title, src] = a;
   const games = read(0).games;
   if (!games.some(g => g.id === game)) {
