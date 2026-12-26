@@ -303,8 +303,10 @@ $('noteForm').onsubmit = async e => {
 };
 
 // ---- switching notes on (only the first person sees this)
-$('turnOn').onclick = () => $('setup').showModal();
+$('turnOn').onclick = () => { $('setup').showModal(); $('pass').focus(); };
 $('setupClose').onclick = () => $('setup').close();
+// pasting is enough, there is no Save button
+$('pass').oninput = () => /^\s*github_pat_\w{30,}\s*$/.test($('pass').value) && $('setupForm').requestSubmit();
 $('setupForm').onsubmit = async e => {
   e.preventDefault();
   const t = $('pass').value.trim(), say = m => { $('setupMsg').textContent = m; };
