@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
 const STORE = 'trio', SHOW = 6, EMPTY = { now: [], done: [] }, NONE = { notes: [], ticks: {} };
 const API = (/^(localhost|127\.)/.test(location.hostname) ? '/api' : 'https://api.github.com') + '/repos/jacknbird/trio/';
-let key, data, game, last = '', open = {}, token = null, me = +localStorage.trioMe || 0;
+let key, data, game, last = '', open = {}, token = null, dead = false, savedAt = 0, me = +localStorage.trioMe || 0;
 
 // ---- unlocking: the key comes in the link (after #), never leaves this device
 const unlock = async buf => crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, key, buf.slice(12));
@@ -35,10 +35,16 @@ const site = async path => {
   if (!r.ok) throw Error('net');
   return r.arrayBuffer();
 };
+// one refused call never switches notes off under someone who is typing: read the pass again and carry on
+const newPass = async () => {
+  const b = await site('data/t.bin').catch(() => null), t = b && await text(b).catch(() => null);
+  dead = !t || t === token; if (t) token = t;
+};
 const get = async n => {
   if (token) try {
     const r = await api(`contents/data/${n}.bin?ref=main`, RAW);
-    if (r.status === 401) token = null;
+    if (r.status === 401) { if (!n) await newPass(); }
+    else if (!n) dead = false;
     if (r.ok) return JSON.parse(await text(await r.arrayBuffer()));
   } catch {}
   const b = await site(`data/${n}.bin`);
@@ -59,17 +65,19 @@ const put = (path, branch, bytes, sha) => {
   return api(`contents/${path}`, { method: 'PUT', body: JSON.stringify({ message: 'log', branch, sha, content: btoa(b64(bytes)), author: who, committer: who }) });
 };
 const saveNotes = async fn => {
-  for (let i = 0; i < 5; i++) {
-    const r = await api(`contents/n${me}.bin?ref=notes`);
-    let mine = structuredClone(NONE), sha;
-    if (r.ok) { const j = await r.json(); sha = j.sha; if (j.size) mine = JSON.parse(await text(unb64(j.content).buffer)); }
-    else if (r.status !== 404) throw Error('net');
-    fn(mine);
-    mine.notes = mine.notes.slice(-400);
-    const w = await put(`n${me}.bin`, 'notes', await lock(JSON.stringify(mine)), sha);
-    if (w.ok) { data.notes[me - 1] = mine; last = JSON.stringify(data); return; }
-    if (w.status !== 409 && w.status !== 422) throw Error('net');
-    await new Promise(s => setTimeout(s, 300 + 500 * i));
+  for (let i = 0; i < 6; i++) {
+    if (i) await new Promise(s => setTimeout(s, 500 * i));
+    try {
+      const r = await api(`contents/n${me}.bin?ref=notes`);
+      let mine = structuredClone(NONE), sha;
+      if (r.ok) { const j = await r.json(); sha = j.sha; if (j.size) mine = JSON.parse(await text(unb64(j.content).buffer)); }
+      else if (r.status !== 404) { if (r.status === 401) await newPass(); continue; }
+      fn(mine);
+      mine.notes = mine.notes.slice(-400);
+      const w = await put(`n${me}.bin`, 'notes', await lock(JSON.stringify(mine)), sha);
+      if (w.ok) { data.notes[me - 1] = mine; savedAt = Date.now(); last = ''; return; }
+      if (w.status === 401) await newPass();
+    } catch {}                                     // lost connection or a clash: go again, a note is never added twice
   }
   throw Error('net');
 };
@@ -179,7 +187,7 @@ const draw = () => {
     const b = el('button', '', x.name); b.setAttribute('aria-pressed', x.id === game);
     b.onclick = () => { game = x.id; localStorage.trioGame = game; draw(); }; return b;
   }));
-  $('turnOn').hidden = !!token || me !== 1;
+  $('turnOn').hidden = (!!token && !dead) || me !== 1;
   const col = (i, ...kids) => {
     const c = el('div', 'col'), w = el('div', 'who'); c.dataset.p = i + 1;
     w.append(el('i'), data.people[i]); c.append(w, ...kids); return c;
@@ -208,7 +216,7 @@ let turn = 0, cur = null, stamp = null;
 const watch = async (x, owner) => {
   const my = ++turn, stage = $('stage'), img = el('img'), pill = el('div', 'pill');
   img.alt = x.title; $('pTitle').textContent = x.title; $('pWho').textContent = data.people[owner];
-  cur = { x, owner, video: null }; stamp = null;
+  cur = { x, owner, video: null }; openDraft();
   stage.replaceChildren(x.poster ? img : el('span', 'blank', 'No picture yet'));
   if (!$('player').open) $('player').showModal();
   document.querySelectorAll('.card video').forEach(v => v.pause());
@@ -246,13 +254,25 @@ const watch = async (x, owner) => {
   } catch { failed(); }
 };
 $('close').onclick = () => $('player').close();
-$('player').onclick = e => { if (e.target === $('player')) $('player').close(); };
+// a click on the dark part closes it, but never while someone is writing, selecting text or just missing the box
+let away = false;
+const writing = () => sending || $('say').value.trim() || document.activeElement === $('say');
+const outside = e => { const b = $('player').getBoundingClientRect(); return e.target === $('player') && (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom); };
+$('player').onpointerdown = e => { away = outside(e) && !writing(); };
+$('player').onclick = e => { if (away && outside(e)) $('player').close(); away = false; };
+$('player').oncancel = e => { if (e.target === $('player') && writing()) { e.preventDefault(); $('say').blur(); } };
 $('player').onclose = () => {
-  turn++; cur = null; $('stage').replaceChildren(); $('say').value = '';
+  turn++; cur = null; $('stage').replaceChildren(); $('say').value = ''; setStamp(null); $('noteMsg').textContent = '';
   badges(); document.querySelectorAll('.lead .card').forEach(play);
 };
 
 // ---- notes
+// what someone is writing is kept on their device until it is saved, so closing or reloading never loses it
+const drafts = JSON.parse(localStorage.trioDrafts || '{}');
+const keepDraft = (id, d) => { if (d) drafts[id] = d; else delete drafts[id]; try { localStorage.trioDrafts = JSON.stringify(drafts); } catch {} };
+const openDraft = () => { const d = drafts[cur.x.id]; $('say').value = d?.text || ''; setStamp(d?.t ?? null); $('noteMsg').textContent = ''; };
+const typed = () => { if (cur) keepDraft(cur.x.id, $('say').value.trim() ? { text: $('say').value, t: stamp } : null); };
+let sending = false;
 const showNotes = down => {
   if (!cur) return;
   const { x, owner } = cur, all = notesOn(x.id), list = $('notes');
@@ -285,21 +305,26 @@ const showNotes = down => {
 const change = async (fn, btn) => {
   $('noteMsg').textContent = ''; if (btn) btn.disabled = true;
   try { await saveNotes(fn); showNotes(); badges(); return true; }
-  catch { $('noteMsg').textContent = 'That did not save. Try again'; if (btn) btn.disabled = false; }
+  catch { $('noteMsg').textContent = !navigator.onLine ? 'No connection. Try again' : dead ? `Notes have to be turned on again. Tell ${data.people[0]}` : 'That did not save. Try again'; if (btn) btn.disabled = false; }
 };
 const setStamp = t => { stamp = t; $('stamp').hidden = t == null; if (t != null) $('stamp').textContent = `at ${clock(t)}  ×`; };
 $('say').onfocus = () => { if (cur?.video && !$('say').value) { cur.video.pause(); setStamp(Math.floor(cur.video.currentTime * 10) / 10); } };
-$('stamp').onclick = () => { setStamp(null); $('say').focus(); };
+$('say').oninput = typed;
+$('stamp').onclick = () => { $('say').focus(); setStamp(null); typed(); };
 $('say').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('noteForm').requestSubmit(); } };
 $('noteForm').onsubmit = async e => {
   e.preventDefault();
   const t = $('say').value.trim(), x = cur?.x;
-  if (!t || !x) return;
+  if (!t || !x || sending) return;
   const n = { id: [...crypto.getRandomValues(new Uint8Array(5))].map(b => b.toString(16).padStart(2, '0')).join(''), item: x.id, text: t.slice(0, 1000), at: Date.now() };
   if (stamp != null) { n.t = stamp; n.v = x.video; }
-  $('send').disabled = true;
-  if (await change(m => { m.notes = m.notes.filter(y => y.id !== n.id); m.notes.push(n); })) { $('say').value = ''; setStamp(null); $('say').blur(); showNotes(true); }
-  $('send').disabled = false;
+  const busy = on => { sending = on; $('send').disabled = $('say').readOnly = on; $('send').textContent = on ? 'Saving' : 'Add note'; };
+  busy(true);
+  const ok = await change(m => { m.notes = m.notes.filter(y => y.id !== n.id); m.notes.push(n); });
+  busy(false);
+  if (!ok) return;
+  keepDraft(x.id);
+  if (cur?.x.id === x.id) { $('say').value = ''; setStamp(null); $('say').blur(); showNotes(true); }
 };
 
 // ---- switching notes on (only the first person sees this)
@@ -311,13 +336,13 @@ $('setupForm').onsubmit = async e => {
   e.preventDefault();
   const t = $('pass').value.trim(), say = m => { $('setupMsg').textContent = m; };
   if (!/^github_pat_\w{30,}$/.test(t)) return say('That is not the right kind. It starts with github_pat_');
-  say('Checking'); token = t;
+  say('Checking'); const before = token; token = t;
   try {
     const old = await api('contents/data/t.bin?ref=main'), sha = old.ok ? (await old.json()).sha : undefined;
     const w = await put('data/t.bin', 'main', await lock(t), sha);
     if (!w.ok) throw Error(w.status === 401 ? 'GitHub does not know that one. Copy it again' : 'It is not allowed to write here. Pick only trio, and Contents: Read and write');
-    $('pass').value = ''; say(''); $('setup').close(); await load(true);
-  } catch (x) { token = null; say(x.message === 'Failed to fetch' ? 'No connection, try again' : x.message); }
+    $('pass').value = ''; say(''); dead = false; $('setup').close(); await load(true);
+  } catch (x) { token = before; say(x.message === 'Failed to fetch' ? 'No connection, try again' : x.message); }
 };
 
 // ---- keeping it fresh
@@ -328,11 +353,13 @@ const load = async force => {
   const n = c.people.map((_, i) => i + 1);
   const [logs, notes] = await Promise.all([Promise.all(n.map(i => get(i).then(l => l || EMPTY))),
     Promise.all(n.map(i => getNotes(i).catch(() => data?.notes[i - 1] || NONE)))]);
+  // GitHub can hand back the old notes for a moment after a save: trust what was just saved here
+  if (me && data && Date.now() - savedAt < 60000) notes[me - 1] = data.notes[me - 1];
   data = { ...c, logs, notes };
-  const s = JSON.stringify(data) + !!token;
+  const s = JSON.stringify(data) + !!token + dead;
   if (s !== last || force) {
     last = s;
-    if (cur) { badges(); if (!$('say').value) showNotes(); redraw = true; } else draw();
+    if (cur) { badges(); if (!$('say').value || $('noteForm').hidden) showNotes(); redraw = true; } else draw();
     tidy(); warm();
   } else document.querySelectorAll('.card').forEach(k => { k.querySelector('time').textContent = ago(k.item.at); });
 };

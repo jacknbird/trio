@@ -63,6 +63,7 @@ h2 { font-size: 15px; font-weight: 500; color: var(--soft); margin-bottom: 14px;
 .soft { color: var(--soft); font-size: 15px }
 
 dialog { margin: auto; padding: 0; border: 0; background: none; color: inherit; max-width: none; max-height: none }
+html:has(dialog[open]) { overflow: hidden } #player, #notes { overscroll-behavior: contain }
 dialog::backdrop { background: #08090aeb }
 #player[open] { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 24px; width: min(96vw, calc((100dvh - 110px) * 16 / 9 + 364px)) }
 #stage { position: relative; aspect-ratio: 16/9; background: #000; border-radius: var(--r); overflow: hidden }
