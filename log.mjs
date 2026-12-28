@@ -232,7 +232,10 @@ if (cmd === 'now' || cmd === 'done') {
       const had = new Set([...log.now, ...log.done].flatMap(files));
       log.now = log.now.filter(x => !hit(x)); log.done = log.done.filter(x => !hit(x));
       log[cmd].push(item);
-      for (const [k, n] of [['now', MAX_NOW], ['done', MAX_DONE]]) log[k] = log[k].sort((x, y) => y.at - x.at).slice(0, n);
+      for (const [k, n] of [['now', MAX_NOW], ['done', MAX_DONE]]) {
+        const per = {};                             // the limit counts per game, so one game never pushes another off the page
+        log[k] = log[k].sort((x, y) => y.at - x.at).filter(x => (per[x.game] = (per[x.game] || 0) + 1) <= n);
+      }
       retire(log, had);
       for (const [id, b] of pending) fs.writeFileSync(path.join(DIR, 'm', id + '.bin'), b);
       write(me, log);
@@ -258,6 +261,7 @@ if (cmd === 'now' || cmd === 'done') {
   titles();
 } else if (cmd === 'notes') {
   await locked(newest);
+  syncRule(read(0).games);
   showNotes(a[0]);
 } else if (cmd === 'tick') {
   await locked(newest);
@@ -279,6 +283,7 @@ if (cmd === 'now' || cmd === 'done') {
 } else if (cmd === 'list') {
   if (!LOCAL) await locked(newest);
   const c = read(0);
+  syncRule(c.games);
   c.people.forEach((p, i) => { const l = read(i + 1, { now: [], done: [] });
     console.log(`${p}\n  now:  ${l.now.map(x => x.title).join(', ') || '-'}\n  done: ${l.done.map(x => x.title).join(', ') || '-'}`); });
 } else if (cmd === 'game') {                       // game add <id> "<name>"  |  game remove <id>
