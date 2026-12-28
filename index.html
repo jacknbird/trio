@@ -25,12 +25,7 @@
   <section id="done" class="row" aria-label="Done"></section>
 </main>
 
-<form id="gate" hidden>
-  <label for="code">Private</label>
-  <input id="code" type="password" autocomplete="off" placeholder="Paste your code">
-  <button>Open</button>
-  <p id="gateMsg" role="alert"></p>
-</form>
+<p id="gate" role="alert" hidden>No connection, trying again</p>
 
 <dialog id="player" aria-labelledby="pTitle">
   <div class="view">
@@ -63,6 +58,6 @@
   <button id="setupClose">Not now</button>
 </dialog>
 <noscript>This page needs JavaScript.</noscript>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?2"></script>
 </body>
 </html>

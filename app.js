@@ -1,11 +1,12 @@
 const $ = id => document.getElementById(id);
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
-const STORE = 'trio', SHOW = 6, EMPTY = { now: [], done: [] }, NONE = { notes: [], ticks: {} };
+const STORE = 'trio2', SHOW = 6, EMPTY = { now: [], done: [] }, NONE = { notes: [], ticks: {} };
 const API = (/^(localhost|127\.)/.test(location.hostname) ? '/api' : 'https://api.github.com') + '/repos/jacknbird/trio/';
-let key, data, game, last = '', open = {}, token = null, dead = false, savedAt = 0, me = +localStorage.trioMe || 0;
+let key = null, pub, data, game, last = '', open = {}, token = null, dead = false, savedAt = 0, me = +localStorage.trioMe || 0;
 
-// ---- unlocking: the key comes in the link (after #), never leaves this device
-const unlock = async buf => crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, key, buf.slice(12));
+// ---- everyone can look: the work is packed with this open key. The private key (from a personal link, after #) is only for notes
+const OPEN = 'shared-game-log-open-to-everyone';
+const unlock = async (buf, k = pub) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.slice(0, 12) }, k, buf.slice(12));
 const lock = async txt => {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(txt)));
@@ -14,10 +15,10 @@ const lock = async txt => {
 const b64 = u8 => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s); };
 const unb64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
 // small locked files travel as base64 text: GitHub's API re-encodes short binary files it takes for foreign text
-const text = async buf => {
+const text = async (buf, k = pub) => {
   let u = new Uint8Array(buf);
   if (u.every(c => c < 128)) u = unb64(new TextDecoder().decode(u));
-  return new TextDecoder().decode(await unlock(u.buffer));
+  return new TextDecoder().decode(await unlock(u.buffer, k));
 };
 const setKey = async code => {
   const [s, n] = code.trim().replace(/^.*#/, '').split('.');
@@ -37,7 +38,7 @@ const site = async path => {
 };
 // one refused call never switches notes off under someone who is typing: read the pass again and carry on
 const newPass = async () => {
-  const b = await site('data/t.bin').catch(() => null), t = b && await text(b).catch(() => null);
+  const b = await site('data/t.bin').catch(() => null), t = b && await text(b, key).catch(() => null);
   dead = !t || t === token; if (t) token = t;
 };
 const get = async n => {
@@ -56,7 +57,7 @@ const getNotes = async n => {
   if (r.status === 404) return NONE;
   if (!r.ok) throw Error('net');
   const b = await r.arrayBuffer();
-  return b.byteLength ? JSON.parse(await text(b)) : NONE;
+  return b.byteLength ? JSON.parse(await text(b, key)) : NONE;
 };
 
 // ---- writing: each person only ever writes their own notes file
@@ -70,7 +71,7 @@ const saveNotes = async fn => {
     try {
       const r = await api(`contents/n${me}.bin?ref=notes`);
       let mine = structuredClone(NONE), sha;
-      if (r.ok) { const j = await r.json(); sha = j.sha; if (j.size) mine = JSON.parse(await text(unb64(j.content).buffer)); }
+      if (r.ok) { const j = await r.json(); sha = j.sha; if (j.size) mine = JSON.parse(await text(unb64(j.content).buffer, key)); }
       else if (r.status !== 404) { if (r.status === 401) await newPass(); continue; }
       fn(mine);
       mine.notes = mine.notes.slice(-400);
@@ -93,7 +94,7 @@ const fetchBox = (id, tick) => {
       const path = `m/${id}.bin`, box = window.caches && await caches.open(STORE).catch(() => null);
       const hit = box && await box.match(path);
       if (hit) return hit.arrayBuffer();
-      let net = await fetch(path).catch(() => null);
+      let net = await fetch(path + '?2').catch(() => null);
       if (!net?.ok && token) net = await api(`contents/m/${id}.bin?ref=main`, RAW);   // just posted, page not rebuilt yet
       if (!net?.ok) throw Error('net');
       const total = +net.headers.get('content-length'), parts = [], rd = net.body.getReader();
@@ -187,7 +188,7 @@ const draw = () => {
     const b = el('button', '', x.name); b.setAttribute('aria-pressed', x.id === game);
     b.onclick = () => { game = x.id; localStorage.trioGame = game; draw(); }; return b;
   }));
-  $('turnOn').hidden = (!!token && !dead) || me !== 1;
+  $('turnOn').hidden = !key || (!!token && !dead) || me !== 1;
   const col = (i, ...kids) => {
     const c = el('div', 'col'), w = el('div', 'who'); c.dataset.p = i + 1;
     w.append(el('i'), data.people[i]); c.append(w, ...kids); return c;
@@ -277,7 +278,7 @@ const showNotes = down => {
   if (!cur) return;
   const { x, owner } = cur, all = notesOn(x.id), list = $('notes');
   $('noteForm').hidden = !token || !me; $('ask').hidden = !token || !!me; $('askRow').childNodes.forEach((b, i) => { b.textContent = data.people[i]; }); $('off').hidden = !!token;
-  $('off').textContent = me === 1 ? 'Notes are not switched on yet. Close this and press "Turn on notes" at the top.' : 'Notes are not switched on yet.';
+  $('off').textContent = !key ? 'To see and add notes, open your own link once.' : me === 1 ? 'Notes are not switched on yet. Close this and press "Turn on notes" at the top.' : 'Notes are not switched on yet.';
   list.replaceChildren(...all.map(n => {
     const l = el('li'), top = el('div', 'top'), who = el('b', '', data.people[n.by - 1]), done = ticked(n.id);
     l.dataset.p = n.by; l.classList.toggle('ticked', done);
@@ -347,7 +348,7 @@ $('setupForm').onsubmit = async e => {
 
 // ---- keeping it fresh
 const load = async force => {
-  if (!token) { const b = await site('data/t.bin').catch(() => null); if (b) token = await text(b); }
+  if (key && !token) { const b = await site('data/t.bin').catch(() => null); if (b) try { token = await text(b, key); } catch { key = null; } }
   const c = await get(0);
   if (!c) throw Error('net');
   const n = c.people.map((_, i) => i + 1);
@@ -365,35 +366,20 @@ const load = async force => {
 };
 let redraw = false;
 $('player').addEventListener('close', () => { if (redraw) { redraw = false; draw(); } });
-const gate = msg => { $('app').hidden = true; $('gate').hidden = false; $('gateMsg').textContent = msg || ''; };
-const enter = async code => {
-  try {
-    const s = await setKey(code);
-    await load(true);
-    localStorage.trioKey = s; sessionStorage.removeItem('trioFresh'); $('gate').hidden = true; $('app').hidden = false;
-  } catch (e) {
-    if (e.message === 'net' || e instanceof TypeError) gate('No connection, try again');
-    else if (localStorage.trioKey && localStorage.trioKey === code.split('.')[0]) {
-      // a code that worked before is never thrown away: an old copy of this page cannot read newer data, so fetch the page again once
-      if (!sessionStorage.trioFresh) {
-        sessionStorage.trioFresh = 1;
-        await Promise.all(['./', 'app.js', 'style.css'].map(u => fetch(u, { cache: 'reload' }))).catch(() => {});
-        return location.reload();
-      }
-      sessionStorage.removeItem('trioFresh'); gate('It did not open. Try again in a minute');
-    } else gate('That code does not work');
-  }
-};
-const fresh = () => { if (key && data && !document.hidden) load().catch(() => {}); };
-$('gate').onsubmit = e => { e.preventDefault(); enter($('code').value); };
-setInterval(fresh, 45000);
-document.addEventListener('visibilitychange', fresh);
-$('ask').onclick = e => { const n = +e.target.dataset.n; if (n) { me = n; localStorage.trioMe = n; draw(); showNotes(true); } };
-const start = () => {
+const start = async () => {
   game = localStorage.trioGame;
   const code = location.hash.slice(1) || localStorage.trioKey;
   if (location.hash) history.replaceState(null, '', location.pathname);
-  code ? enter(code) : gate();
+  try {
+    pub ||= await crypto.subtle.importKey('raw', new TextEncoder().encode(OPEN), 'AES-GCM', false, ['decrypt']);
+    if (code) try { const s = await setKey(code); token = null; await load(true); if (key) localStorage.trioKey = s; } catch { key = null; }
+    if (!data || !key) await load(true);
+    $('gate').hidden = true; $('app').hidden = false;
+  } catch { if (!data) { $('gate').hidden = false; setTimeout(start, 4000); } }
 };
+const fresh = () => { if (data && !document.hidden) load().catch(() => {}); };
+setInterval(fresh, 45000);
+document.addEventListener('visibilitychange', fresh);
+$('ask').onclick = e => { const n = +e.target.dataset.n; if (n) { me = n; localStorage.trioMe = n; draw(); showNotes(true); } };
 addEventListener('hashchange', () => location.hash && start());
 start();

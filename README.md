@@ -1,6 +1,6 @@
 # trio
 
-A small private page. Everything in `data/` and `m/` is locked (AES-256); without the key it is noise.
+Anyone with the link can look, no code. Only the notes and the posting pass (`data/t.bin`) are locked with the private code.
 
 ## Set up a computer (for Claude to do)
 
