@@ -11,7 +11,7 @@ const HOME = os.homedir();
 const CFG = process.env.TRIO_CFG || path.join(HOME, '.trio.json');
 const RULES = process.env.TRIO_RULES || path.join(HOME, '.claude', 'CLAUDE.md');
 const LOCAL = !!process.env.TRIO_LOCAL;           // tests: no git
-const MAX_NOW = 10, MAX_DONE = 40;
+const MAX_NOW = 20, MAX_DONE = 40;
 const CLUTTER = /\b(fix(es|ed)?|bugs?|tweak(s|ed)?|minor|small|polish|cleanup|refactor|update[sd]?|test(s|ing)?|v\d+|round \d+|rough|draft|ref(s|erence)?)\b/i;
 
 const die = m => { console.error('NOT POSTED: ' + m); process.exit(1); };
